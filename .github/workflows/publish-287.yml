@@ -1,0 +1,65 @@
+name: Publish verified CORTEX 0.0.2 build 287
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-287.yml']
+permissions:
+  contents: write
+concurrency:
+  group: release-002
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'muravevkos/cortex-releases' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and verify the public release payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cortex-release"
+          cd "$RUNNER_TEMP/cortex-release"
+          # This short-lived URL grants read access only to the exact three
+          # verified release files explicitly intended for public distribution.
+          curl --silent --show-error --fail --location --max-time 120 --proto '=https' 'https://sdmntprdenmarkeast.oaiusercontent.com/files/00000000-3568-8210-8d12-56b65ca137d9/raw?se=2026-12-04T18%3A39%3A56Z&sp=r&sv=2026-06-06&sr=b&scid=dc7e4116-0827-5895-ba15-b2899639cc0a&skoid=d294dba5-36f7-432b-aab8-935656489847&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-04T18%3A28%3A04Z&ske=2026-12-05T18%3A28%3A04Z&sks=b&skv=2026-06-06&sig=%2Beu5JNQU1QOLHJ5Xw2eKuhfn%2B0HFu6ri5WbI8g78xuY%3D' --output release.zip
+          python3 - <<'PY'
+          import zipfile, hashlib, json
+          expected = {
+              'CORTEX-0.0.2.apk': (30477379, '64d601dfb7ed42aa6b8edc913b8452388db46c654dd2d87055bc672db23b0073'),
+              'SHA256SUMS.txt': (84, 'c9d5afcb443ea02e74f300144598705dfcc5a53a2d67ea8f53b848575f86e1d5'),
+              'android-update.json': (151, '10ba2e5c15effe9743023de81ca41683c0252af32ee025b7d96776580e8ef69d'),
+          }
+          with zipfile.ZipFile('release.zip') as archive:
+              assert sorted(archive.namelist()) == sorted(expected)
+              for name, (size, digest) in expected.items():
+                  assert archive.getinfo(name).file_size == size
+                  data = archive.read(name)
+                  assert hashlib.sha256(data).hexdigest() == digest
+                  with open(name, 'wb') as f: f.write(data)
+          assert json.load(open('android-update.json'))['versionCode'] == 287
+          print('VERIFIED exact signed build 287 and both manifests')
+          PY
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: muravevkos/cortex-releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cortex-release"
+          gh release create v0.0.2 --target main --draft --prerelease --title 'CORTEX 0.0.2 Beta' --notes 'Official signed Android ARM64 beta, build 287.' CORTEX-0.0.2.apk SHA256SUMS.txt android-update.json
+          id=$(gh release view v0.0.2 --json databaseId --jq '.databaseId')
+          gh api "repos/$GH_REPO/releases/$id" > release.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('release.json'))
+          assert r['draft']
+          expected={'CORTEX-0.0.2.apk':(30477379,'64d601dfb7ed42aa6b8edc913b8452388db46c654dd2d87055bc672db23b0073'),'SHA256SUMS.txt':(84,'c9d5afcb443ea02e74f300144598705dfcc5a53a2d67ea8f53b848575f86e1d5'),'android-update.json':(151,'10ba2e5c15effe9743023de81ca41683c0252af32ee025b7d96776580e8ef69d')}
+          assert len(r['assets']) == 3
+          for a in r['assets']:
+              size,digest=expected[a['name']]
+              assert a['size']==size and a['digest']=='sha256:'+digest
+          PY
+          gh release edit v0.0.2 --draft=false
+          echo 'PUBLIC_RELEASE_VERIFIED=v0.0.2 build 287'
